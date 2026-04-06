@@ -1,0 +1,28 @@
+spring:
+  threads:
+    virtual:
+      enabled: true
+  application:
+    name: notification-service
+  kafka:
+    bootstrap-servers: ${KAFKA_BROKERS:localhost:9092}
+    consumer:
+      group-id: notification-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.saas.billing.*"
+        spring.json.value.default.type: java.util.Map
+        spring.json.use.type.headers: false
+        spring.json.mapper.disable: WRITE_DATES_AS_TIMESTAMPS
+
+server:
+  port: 8084
+
+logging:
+  level:
+    root: INFO
+    com.saas.billing: DEBUG
+#    org.springframework.kafka: DEBUG
+#    org.apache.kafka.clients.consumer: INFO

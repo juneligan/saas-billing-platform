@@ -1,0 +1,44 @@
+spring:
+  threads:
+    virtual:
+      enabled: true
+  application:
+    name: tenant-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/saas_billing
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:postgres}
+  jpa:
+    hibernate:
+      ddl-auto: validate   # Flyway owns the schema, not Hibernate
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    baseline-version: 0
+    table: flyway_schema_history_tenant
+
+server:
+  port: 8081
+  error:
+    include-stacktrace: never
+    include-exception: false
+
+jwt:
+  secret: ${JWT_SECRET:your-256-bit-secret-for-development-only-change-in-prod}
+  expiration: 86400000   # 24 hours in ms
+
+logging:
+  level:
+    root: INFO
+    com.saas.billing: DEBUG        # your code — verbose during dev
+    org.springframework.security: DEBUG   # see exactly what security is doing
+#    org.hibernate.SQL: DEBUG       # see SQL queries
+    org.flywaydb: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} [%thread] %highlight(%-5level) %cyan(%logger{36}) - %msg%n"

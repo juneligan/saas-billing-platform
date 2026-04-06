@@ -1,0 +1,83 @@
+spring:
+  threads:
+    virtual:
+      enabled: true
+  application:
+    name: billing-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/saas_billing}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:postgres}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    table: flyway_schema_history_billing
+    baseline-on-migrate: true
+    baseline-version: 0
+
+  # Redis
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+  # Kafka
+  kafka:
+    admin:
+      auto-create: true
+      fail-fast: true # fails loudly on startup if Kafka is unreachable
+    bootstrap-servers: ${KAFKA_BROKERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      properties:
+        spring.json.add.type.headers: false
+        spring.json.mapper.disable: WRITE_DATES_AS_TIMESTAMPS
+
+server:
+  port: 8082
+  error:
+    include-stacktrace: never
+    include-exception: false
+
+jwt:
+  secret: ${JWT_SECRET}
+  expiration: 86400000
+
+trial:
+  duration-days: 14
+plan:
+  limits:
+    tiers:
+      FREE:
+        API_CALL: 1000
+        STORAGE_GB: 5
+        ACTIVE_USERS: 10
+        EXPORT: 10
+      PRO:
+        API_CALL: 50000
+        STORAGE_GB: 50
+        ACTIVE_USERS: 10
+        EXPORT: 500
+      ENTERPRISE:
+        API_CALL: 9999999
+        STORAGE_GB: 9999999
+        ACTIVE_USERS: 9999999
+        EXPORT: 9999999
+logging:
+  level:
+    root: INFO
+    com.saas.billing: DEBUG
+    org.springframework.security: DEBUG
+    org.springframework.web.servlet.handler.HandlerMappingIntrospector: ERROR
+    # These are the exact logger names Spring Kafka uses
+    org.springframework.kafka: DEBUG
+    org.springframework.kafka.core.KafkaAdmin: DEBUG
+    org.apache.kafka: WARN        # keeps Kafka client logs from being too noisy
+    org.apache.kafka.clients.admin: DEBUG  # shows topic creation specifically
+    org.hibernate.SQL: DEBUG
