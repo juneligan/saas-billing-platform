@@ -8,6 +8,10 @@ subprojects {
     apply(plugin = "java")
     apply(plugin = "io.spring.dependency-management")
 
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+    }
+
     group = "com.saas.billing"
     version = "0.0.1-SNAPSHOT"
 

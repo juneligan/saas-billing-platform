@@ -139,6 +139,28 @@ chmod +x test-api.sh
     *   `./gradlew :notification-service:bootRun` (8084)
     *   `./gradlew :api-gateway:bootRun` (8080)
 
+*   macOS, Java 25, Gradle, and Homebrew
+*   Homebrew `redis` and `kafka` formulas
+*   PostgreSQL installed via Homebrew or Postgres.app
+
+Start the database, queue, cache, and all five application services with:
+
+```bash
+./run-local.sh
+```
+
+The script creates the `saas_billing` database if it does not exist and waits
+for each service to listen on its configured port. It uses the current macOS
+username and an empty PostgreSQL password by default; set `DB_USERNAME` and
+`DB_PASSWORD` if your local PostgreSQL uses different credentials. Set
+`JWT_SECRET` to a Base64-encoded key to override the development-only default.
+Press Ctrl+C to stop the application services and any Homebrew services the
+script started. Postgres.app is left open if the script had to launch it.
+Application logs are written under the system temporary directory.
+
+Once the gateway is available at `http://localhost:8080`, run `./test-api.sh`
+in another terminal.
+
 ### test-api.sh script content
 
 ```bash
@@ -160,6 +182,8 @@ chmod +x test-api.sh
 #     ./gradlew :payment-service:bootRun      (8083)
 #     ./gradlew :notification-service:bootRun (8084)
 #     ./gradlew :api-gateway:bootRun          (8080)
+# or
+#   ./run-local.sh in another terminal
 # =============================================================================
 
 # --- Execution Control ---
