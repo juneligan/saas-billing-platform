@@ -1,0 +1,318 @@
+{
+  "info": {
+    "name": "catalog / UrlMapping",
+    "description": "Generated CRUD requests for UrlMapping. Update the baseUrl and resourceId collection variables before sending requests. X-Request-Id is generated for each request. traceId is populated by tracing instrumentation when configured and is not a request header.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "UrlMapping",
+      "item": [
+        {
+          "name": "List Url Mappings",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{requestId}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/url-mappings",
+            "description": "Expected response: HTTP 200 with an array of UrlMapping objects."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "X-Request-Id",
+                    "value": "{{requestId}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/api/v1/url-mappings"
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"id\": 1,\n      \"originalUrl\": \"originalUrl\",\n      \"shortUrl\": \"shortUrl\",\n      \"clickCount\": 1,\n      \"createdAt\": \"2026-01-01T00:00:00\",\n      \"updatedAt\": \"2026-01-01T00:00:00\",\n      \"user\": {},\n      \"clickEvents\": [],\n      \"userId\": \"00000000-0000-0000-0000-000000000002\"\n    }\n  ],\n  \"meta\": {\n    \"requestId\": \"00000000-0000-0000-0000-000000000003\",\n    \"traceId\": null,\n    \"timestamp\": \"2026-01-01T00:00:00Z\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get UrlMapping",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{requestId}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/url-mappings/{{resourceId}}",
+            "description": "Expected response: HTTP 200 with one UrlMapping object."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "X-Request-Id",
+                    "value": "{{requestId}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/api/v1/url-mappings/{{resourceId}}"
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": 1,\n    \"originalUrl\": \"originalUrl\",\n    \"shortUrl\": \"shortUrl\",\n    \"clickCount\": 1,\n    \"createdAt\": \"2026-01-01T00:00:00\",\n    \"updatedAt\": \"2026-01-01T00:00:00\",\n    \"user\": {},\n    \"clickEvents\": [],\n    \"userId\": \"00000000-0000-0000-0000-000000000002\"\n  },\n  \"meta\": {\n    \"requestId\": \"00000000-0000-0000-0000-000000000003\",\n    \"traceId\": null,\n    \"timestamp\": \"2026-01-01T00:00:00Z\"\n  }\n}"
+            },
+            {
+              "name": "404 Not Found",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "X-Request-Id",
+                    "value": "{{requestId}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/api/v1/url-mappings/{{resourceId}}"
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"URL_MAPPING_NOT_FOUND\",\n    \"message\": \"UrlMapping with ID 1 not found.\",\n    \"details\": null\n  },\n  \"meta\": {\n    \"requestId\": \"00000000-0000-0000-0000-000000000003\",\n    \"traceId\": null,\n    \"timestamp\": \"2026-01-01T00:00:00Z\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Create UrlMapping",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Request-Id",
+                "value": "{{requestId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"originalUrl\": \"originalUrl\",\n  \"shortUrl\": \"shortUrl\",\n  \"clickCount\": 1,\n  \"createdAt\": \"2026-01-01T00:00:00\",\n  \"updatedAt\": \"2026-01-01T00:00:00\",\n  \"userId\": \"00000000-0000-0000-0000-000000000002\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/api/v1/url-mappings",
+            "description": "Expected response: HTTP 201 and the created UrlMapping, including its generated id. HTTP 409 is returned if a configured unique field or field combination already exists."
+          },
+          "response": [
+            {
+              "name": "201 Created",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "X-Request-Id",
+                    "value": "{{requestId}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/api/v1/url-mappings"
+              },
+              "status": "Created",
+              "code": 201,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": 1,\n    \"originalUrl\": \"originalUrl\",\n    \"shortUrl\": \"shortUrl\",\n    \"clickCount\": 1,\n    \"createdAt\": \"2026-01-01T00:00:00\",\n    \"updatedAt\": \"2026-01-01T00:00:00\",\n    \"user\": {},\n    \"clickEvents\": [],\n    \"userId\": \"00000000-0000-0000-0000-000000000002\"\n  },\n  \"meta\": {\n    \"requestId\": \"00000000-0000-0000-0000-000000000003\",\n    \"traceId\": null,\n    \"timestamp\": \"2026-01-01T00:00:00Z\"\n  }\n}"
+            },
+            {
+              "name": "409 Duplicate resource",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "X-Request-Id",
+                    "value": "{{requestId}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/api/v1/url-mappings"
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"URL_MAPPING_DUPLICATE_RESOURCE\",\n    \"message\": \"A resource with duplicate value for field(s): originalUrl; shortUrl already exists.\",\n    \"details\": null\n  },\n  \"meta\": {\n    \"requestId\": \"00000000-0000-0000-0000-000000000003\",\n    \"traceId\": null,\n    \"timestamp\": \"2026-01-01T00:00:00Z\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Update UrlMapping",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Request-Id",
+                "value": "{{requestId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"originalUrl\": \"originalUrl\",\n  \"shortUrl\": \"shortUrl\",\n  \"clickCount\": 1,\n  \"createdAt\": \"2026-01-01T00:00:00\",\n  \"updatedAt\": \"2026-01-01T00:00:00\",\n  \"userId\": \"00000000-0000-0000-0000-000000000002\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/api/v1/url-mappings/{{resourceId}}",
+            "description": "Expected response: HTTP 200 with the updated UrlMapping."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "X-Request-Id",
+                    "value": "{{requestId}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/api/v1/url-mappings/{{resourceId}}"
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": 1,\n    \"originalUrl\": \"originalUrl\",\n    \"shortUrl\": \"shortUrl\",\n    \"clickCount\": 1,\n    \"createdAt\": \"2026-01-01T00:00:00\",\n    \"updatedAt\": \"2026-01-01T00:00:00\",\n    \"user\": {},\n    \"clickEvents\": [],\n    \"userId\": \"00000000-0000-0000-0000-000000000002\"\n  },\n  \"meta\": {\n    \"requestId\": \"00000000-0000-0000-0000-000000000003\",\n    \"traceId\": null,\n    \"timestamp\": \"2026-01-01T00:00:00Z\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Delete UrlMapping",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{requestId}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/url-mappings/{{resourceId}}",
+            "description": "Expected response: HTTP 200 with a success ApiResponse envelope. The response meta.requestId echoes this request's X-Request-Id."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "X-Request-Id",
+                    "value": "{{requestId}}"
+                  }
+                ],
+                "url": "{{baseUrl}}/api/v1/url-mappings/{{resourceId}}"
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"meta\": {\n    \"requestId\": \"00000000-0000-0000-0000-000000000003\",\n    \"traceId\": null,\n    \"timestamp\": \"2026-01-01T00:00:00Z\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8085"
+    },
+    {
+      "key": "resourceId",
+      "value": "1"
+    },
+    {
+      "key": "requestId",
+      "value": "00000000-0000-0000-0000-000000000003"
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.collectionVariables.set('requestId', pm.variables.replaceIn('{{$guid}}'));"
+        ]
+      }
+    }
+  ]
+}
