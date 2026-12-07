@@ -47,26 +47,343 @@ def pluralize(value):
     return value + "s"
 
 
+def is_custom_type(type_name):
+    parts = type_name.split(".")
+    return (
+        len(parts) >= 1
+        and all(
+            re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", part)
+            and part not in JAVA_KEYWORDS
+            for part in parts
+        )
+        and bool(re.match(r"[A-Z_$]", parts[-1]))
+    )
+
+
+def custom_types(type_name):
+    if type_name.startswith("List<") and type_name.endswith(">"):
+        element_type = type_name[5:-1]
+        return [] if element_type in FIELD_TYPES else [element_type]
+    return [] if type_name in FIELD_TYPES else [type_name]
+
+
 def parse_fields(raw):
     fields = []
     seen = set()
     for spec in raw.split(","):
-        match = re.fullmatch(r"([a-z][A-Za-z0-9]*):([A-Za-z][A-Za-z0-9]*)(\?)?", spec.strip())
+        match = re.fullmatch(
+            r"([a-z][A-Za-z0-9]*):([A-Za-z][A-Za-z0-9_$.<>]*)(\?)?",
+            spec.strip(),
+        )
         if not match:
-            raise ValueError(f"Invalid field {spec!r}; use name:String or description:String?")
+            raise ValueError(
+                f"Invalid field {spec!r}; use name:String or description:String?"
+            )
         name, type_name, optional = match.groups()
         if name == "id":
             raise ValueError("'id' is reserved for the generated primary key")
         if name in JAVA_KEYWORDS or name in seen:
             raise ValueError(f"Invalid or duplicate field name: {name}")
-        if type_name not in FIELD_TYPES:
+        if type_name.startswith("List<") and type_name.endswith(">"):
+            element_type = type_name[5:-1]
+            if (
+                "<" in element_type or ">" in element_type
+                or (
+                    element_type not in FIELD_TYPES
+                    and not is_custom_type(element_type)
+                )
+            ):
+                raise ValueError(
+                    f"Unsupported list element type {element_type!r}; use a supported "
+                    "scalar or existing Java type"
+                )
+        elif type_name not in FIELD_TYPES and not is_custom_type(type_name):
             supported = ", ".join(FIELD_TYPES)
-            raise ValueError(f"Unsupported field type {type_name!r}; use one of: {supported}")
+            raise ValueError(
+                f"Unsupported field type {type_name!r}; use one of: {supported}, "
+                "List<T>, or an existing Java type"
+            )
         seen.add(name)
         fields.append({"name": name, "type": type_name, "optional": bool(optional)})
     if not fields:
         raise ValueError("At least one field is required")
     return fields
+
+
+def resolve_field_types(fields, module):
+    java_root = module / "src/main/java"
+    for field in fields:
+        imports = set()
+        if field["type"].startswith("List<"):
+            imports.add("java.util.List")
+        for type_name in custom_types(field["type"]):
+            if "." in type_name:
+                imports.add(type_name)
+                simple_name = type_name.rsplit(".", 1)[-1]
+            else:
+                candidates = list(java_root.rglob(f"{type_name}.java"))
+                if len(candidates) != 1:
+                    if not candidates:
+                        raise ValueError(
+                            f"Cannot find Java type {type_name!r} in {java_root}; "
+                            "use its fully qualified name if it comes from a dependency"
+                        )
+                    raise ValueError(
+                        f"Java type {type_name!r} is ambiguous in {java_root}; "
+                        "use its fully qualified name"
+                    )
+                source = candidates[0].read_text(encoding="utf-8")
+                package_match = re.search(
+                    r"(?m)^\s*package\s+([A-Za-z_$][A-Za-z0-9_$.]*);", source
+                )
+                if not package_match:
+                    raise ValueError(
+                        f"Cannot determine the package for Java type {type_name!r}"
+                    )
+                imports.add(f"{package_match.group(1)}.{type_name}")
+                simple_name = type_name
+            field["type"] = field["type"].replace(type_name, simple_name)
+        field["imports"] = imports
+
+
+def parse_relationships(raw):
+    relationships = []
+    seen = set()
+    if not raw:
+        return relationships
+    for spec in raw.split(","):
+        match = re.fullmatch(
+            r"([a-z][A-Za-z0-9]*):(ManyToOne|OneToOne|OneToMany)"
+            r"(?:<([A-Z][A-Za-z0-9]*)>|:([A-Z][A-Za-z0-9]*))"
+            r"(?::([a-z][A-Za-z0-9]*))?(\?)?",
+            spec.strip(),
+        )
+        if not match:
+            raise ValueError(
+                "Invalid relationship {!r}; use field:ManyToOne:Target, "
+                "field:OneToOne:Target?, or field:OneToMany:Target"
+                .format(spec)
+            )
+        name, kind, angle_target, colon_target, mapped_by, optional = match.groups()
+        target = angle_target or colon_target
+        if name in JAVA_KEYWORDS or name in seen:
+            raise ValueError(f"Invalid or duplicate relationship field name: {name}")
+        if kind != "OneToMany" and mapped_by:
+            raise ValueError(f"{kind} relationship {name!r} does not accept mappedBy")
+        if kind == "OneToMany" and optional:
+            raise ValueError("OneToMany relationships cannot be optional")
+        seen.add(name)
+        relationships.append({
+            "name": name,
+            "kind": kind,
+            "target": target,
+            "mapped_by": mapped_by,
+            "optional": bool(optional),
+        })
+    return relationships
+
+
+def resolve_relationships(relationships, resource, package, module, id_type):
+    java_root = module / "src/main/java"
+    for relationship in relationships:
+        target = relationship["target"]
+        candidates = list(java_root.rglob(f"{target}.java"))
+        if len(candidates) > 1:
+            raise ValueError(
+                f"Relationship target {target!r} is ambiguous under {java_root}"
+            )
+        source = candidates[0].read_text(encoding="utf-8") if candidates else ""
+        package_match = re.search(
+            r"(?m)^\s*package\s+([A-Za-z_$][A-Za-z0-9_$.]*);", source
+        )
+        id_match = re.search(
+            r"(?m)^\s*private\s+(UUID|Long|Integer)\s+id\s*;", source
+        )
+        if candidates and (not package_match or not id_match):
+            raise ValueError(
+                f"Relationship target {target!r} must have a package and a UUID, "
+                "Long, or Integer id field"
+            )
+        if candidates and not re.search(r"@(?:Setter|Data)\b|void\s+setId\s*\(", source):
+            raise ValueError(
+                f"Relationship target {target!r} must expose an id setter "
+                "(@Setter, @Data, or setId)"
+            )
+        if candidates and not re.search(
+            r"@(?:Getter|Data)\b|(?:UUID|Long|Integer)\s+getId\s*\(", source
+        ):
+            raise ValueError(
+                f"Relationship target {target!r} must expose an id getter "
+                "(@Getter, @Data, or getId)"
+            )
+        if (
+            relationship["kind"] == "OneToMany"
+            and candidates
+            and not relationship["mapped_by"]
+        ):
+            owning_fields = re.findall(
+                rf"@ManyToOne\b(?:(?!;)[\s\S]){{0,500}}?"
+                rf"private\s+{re.escape(resource)}\s+([a-z][A-Za-z0-9]*)\s*;",
+                source,
+            )
+            if len(owning_fields) == 1:
+                relationship["mapped_by"] = owning_fields[0]
+            elif len(owning_fields) > 1:
+                raise ValueError(
+                    f"OneToMany {relationship['name']} has multiple possible "
+                    f"{resource} owners in {target}; specify :mappedBy"
+                )
+        if relationship["kind"] == "OneToMany" and candidates and relationship["mapped_by"]:
+            owner_type = resource
+            mapped_by = re.escape(relationship["mapped_by"])
+            owning_field = re.search(
+                rf"@ManyToOne\b(?P<member>(?:(?!;)[\s\S]){{0,500}}?)private\s+"
+                rf"{re.escape(owner_type)}\s+{mapped_by}\s*;",
+                source,
+            )
+            if not owning_field:
+                raise ValueError(
+                    f"OneToMany {relationship['name']} requires {target} to have "
+                    f"a @ManyToOne field named {relationship['mapped_by']} of type "
+                    f"{owner_type}"
+                )
+            join_annotation = re.search(
+                r"@JoinColumn\s*\(([^)]*)\)", owning_field.group("member")
+            )
+            join_column = re.search(
+                r'\bname\s*=\s*"([A-Za-z][A-Za-z0-9_]*)"',
+                join_annotation.group(1) if join_annotation else "",
+            )
+            nullable = re.search(
+                r"\bnullable\s*=\s*(true|false)",
+                join_annotation.group(1) if join_annotation else "",
+            )
+            optional = re.search(
+                r"@ManyToOne\s*\([^)]*\boptional\s*=\s*(true|false)",
+                owning_field.group("member"),
+            )
+            relationship["mapped_fk_column"] = (
+                join_column.group(1)
+                if join_column
+                else f'{pascal_to_snake(relationship["mapped_by"])}_id'
+            )
+            relationship["mapped_fk_nullable"] = (
+                nullable.group(1) == "true"
+                if nullable
+                else optional.group(1) != "false" if optional else True
+            )
+        elif relationship["kind"] == "OneToMany":
+            relationship["mapped_fk_column"] = (
+                f'{pascal_to_snake(relationship["mapped_by"])}_id'
+                if relationship["mapped_by"]
+                else f'{pascal_to_snake(resource)}_id'
+            )
+            relationship["mapped_fk_nullable"] = True
+        repository_files = list(java_root.rglob(f"{target}Repository.java"))
+        if len(repository_files) > 1 and relationship["kind"] != "OneToMany":
+            raise ValueError(f"Multiple {target}Repository files found under {java_root}")
+        if repository_files and relationship["kind"] != "OneToMany" and id_match:
+            repository_source = repository_files[0].read_text(encoding="utf-8")
+            repository_id = re.search(
+                rf"JpaRepository\s*<\s*{re.escape(target)}\s*,\s*"
+                rf"(?:java\.util\.)?(UUID|Long|Integer)\s*>",
+                repository_source,
+            )
+            if not repository_id or repository_id.group(1) != id_match.group(1):
+                raise ValueError(
+                    f"{target}Repository must extend JpaRepository<{target}, "
+                    f"{id_match.group(1)}>"
+                )
+        table_match = re.search(
+            r'@Table\s*\(\s*name\s*=\s*"([A-Za-z][A-Za-z0-9_]*)"',
+            source,
+        )
+        target_id_type = id_match.group(1) if id_match else id_type
+        relationship.update({
+            "target_exists": bool(candidates),
+            "target_id_type": target_id_type,
+            "target_id_sql": {
+                "UUID": "UUID",
+                "Long": "BIGINT",
+                "Integer": "INTEGER",
+            }[target_id_type],
+            "target_package": (
+                package_match.group(1) if package_match else f"{package}.domain"
+            ),
+            "target_import": (
+                f"{package_match.group(1)}.{target}"
+                if package_match else f"{package}.domain.{target}"
+            ),
+            "target_table": (
+                table_match.group(1)
+                if table_match else pluralize(pascal_to_snake(target))
+            ),
+        })
+        if repository_files and relationship["kind"] != "OneToMany":
+            repository_source = repository_files[0].read_text(encoding="utf-8")
+            repository_package = re.search(
+                r"(?m)^\s*package\s+([A-Za-z_$][A-Za-z0-9_$.]*);",
+                repository_source,
+            )
+            relationship["repository_import"] = (
+                f"{repository_package.group(1)}.{target}Repository"
+                if repository_package else f"{package}.repository.{target}Repository"
+            )
+        else:
+            relationship["repository_import"] = None
+        relationship["imports"] = {relationship["target_import"]}
+
+
+def validate_relationship_fields(fields, relationships):
+    fields_by_name = {field["name"]: field for field in fields}
+    for relationship in relationships:
+        field = fields_by_name.get(relationship["name"])
+        if field is None:
+            raise ValueError(
+                f"Relationship {relationship['name']!r} must match a field in --fields"
+            )
+        expected_type = (
+            f'List<{relationship["target"]}>'
+            if relationship["kind"] == "OneToMany"
+            else relationship["target"]
+        )
+        if field["type"].rsplit(".", 1)[-1] != expected_type.rsplit(".", 1)[-1]:
+            raise ValueError(
+                f"Relationship {relationship['name']!r} expects --fields type "
+                f"{expected_type}, got {field['type']}"
+            )
+
+
+def parse_unique_fields(raw, fields, option_name, allow_id=False):
+    if raw is None:
+        return []
+    names = [name.strip() for name in raw.split(",")]
+    if not names or any(not name for name in names):
+        raise ValueError(f"{option_name} requires comma-separated field names")
+    if len(names) != len(set(names)):
+        raise ValueError(f"{option_name} contains duplicate field names")
+    if option_name == "--no-com-dups" and len(names) < 2:
+        raise ValueError("--no-com-dups requires at least two fields")
+    if allow_id and names == ["id"]:
+        return []
+    if "id" in names:
+        raise ValueError(f"{option_name} cannot combine 'id' with other fields")
+    available = {field["name"] for field in fields}
+    unknown = [name for name in names if name not in available]
+    if unknown:
+        raise ValueError(
+            f"{option_name} references unknown field(s): {', '.join(unknown)}"
+        )
+    selected = [next(field for field in fields if field["name"] == name) for name in names]
+    non_scalar = [
+        field["name"] for field in selected if field["type"] not in FIELD_TYPES
+    ]
+    if non_scalar:
+        raise ValueError(
+            f"{option_name} supports scalar fields only; unsupported: "
+            f"{', '.join(non_scalar)}"
+        )
+    return selected
 
 
 def java_source(package, body):
@@ -84,7 +401,9 @@ def field_sample(field):
         "LocalDateTime": "java.time.LocalDateTime.of(2026, 1, 1, 0, 0)",
         "UUID": "UUID.fromString(\"00000000-0000-0000-0000-000000000002\")",
     }
-    return values[field["type"]]
+    if field["type"] in values:
+        return values[field["type"]]
+    return "List.of()" if field["type"].startswith("List<") else "null"
 
 
 def postman_field_sample(field):
@@ -98,17 +417,27 @@ def postman_field_sample(field):
         "LocalDateTime": "2026-01-01T00:00:00",
         "UUID": "00000000-0000-0000-0000-000000000002",
     }
-    return values[field["type"]]
+    if field["type"] in values:
+        return values[field["type"]]
+    return [] if field["type"].startswith("List<") else {}
 
 
-def build_postman_collection(domain, resource, route, fields, id_type, base_url, idempotent):
+def build_postman_collection(
+    domain, resource, route, fields, id_type, base_url, idempotent,
+    no_dups_fields, no_com_dups_fields, response_fields=None
+):
+    duplicate_code = f"{pascal_to_snake(resource).upper()}_DUPLICATE_RESOURCE"
     id_sample = {
         "UUID": "00000000-0000-0000-0000-000000000001",
         "Long": 1,
         "Integer": 1,
     }[id_type]
     request_body = {field["name"]: postman_field_sample(field) for field in fields}
-    response_data = {"id": id_sample, **request_body}
+    response_body = {
+        field["name"]: postman_field_sample(field)
+        for field in (response_fields if response_fields is not None else fields)
+    }
+    response_data = {"id": id_sample, **response_body}
     meta = {
         "requestId": "00000000-0000-0000-0000-000000000003",
         "traceId": None,
@@ -158,7 +487,7 @@ def build_postman_collection(domain, resource, route, fields, id_type, base_url,
                 "header": original_headers,
                 "url": url,
             },
-            "status": {200: "OK", 201: "Created", 404: "Not Found"}[code],
+            "status": {200: "OK", 201: "Created", 404: "Not Found", 409: "Conflict"}[code],
             "code": code,
             "_postman_previewlanguage": "json",
             "header": [] if code == 204 else [
@@ -166,6 +495,30 @@ def build_postman_collection(domain, resource, route, fields, id_type, base_url,
             ],
             "body": body_text,
         }
+
+    create_responses = [
+        example("201 Created", 201, "POST", resource_url, success_response(response_data))
+    ]
+    duplicate_fields = [field["name"] for field in no_dups_fields]
+    if no_com_dups_fields:
+        duplicate_fields.append(", ".join(field["name"] for field in no_com_dups_fields))
+    if duplicate_fields:
+        duplicate_names = "; ".join(duplicate_fields)
+        create_responses.append(example(
+            "409 Duplicate resource",
+            409,
+            "POST",
+            resource_url,
+            {
+                "success": False,
+                "error": {
+                    "code": duplicate_code,
+                    "message": f"A resource with duplicate value for field(s): {duplicate_names} already exists.",
+                    "details": None,
+                },
+                "meta": meta.copy(),
+            },
+        ))
 
     requests = [
         {
@@ -208,15 +561,17 @@ def build_postman_collection(domain, resource, route, fields, id_type, base_url,
                     f"Expected response: HTTP 201 and the created {resource}, "
                     "including its generated id."
                     + (
+                        " HTTP 409 is returned if a configured unique field or field combination already exists."
+                        if duplicate_fields else ""
+                    )
+                    + (
                         " Reuse the same Idempotency-Key to replay this response; "
                         "change the key for a new create."
                         if idempotent else ""
                     )
                 ),
             },
-            "response": [
-                example("201 Created", 201, "POST", resource_url, success_response(response_data))
-            ],
+            "response": create_responses,
         },
         {
             "name": f"Update {resource}",
@@ -588,12 +943,19 @@ class IdempotencyServiceTest {{
 
 def generate_sources(
     resource, package, fields, id_type, migration_version=None,
-    idempotency_migration_version=None, domain=None, base_url=None, idempotent=False
+    idempotency_migration_version=None, domain=None, base_url=None, idempotent=False,
+    no_dups_fields=None, no_com_dups_fields=None, relationships=None
 ):
+    no_dups_fields = no_dups_fields or []
+    no_com_dups_fields = no_com_dups_fields or []
+    relationships = relationships or []
+    duplicates_enabled = bool(no_dups_fields or no_com_dups_fields)
     table = pluralize(pascal_to_snake(resource))
     route = table.replace("_", "-")
     not_found_exception = f"{resource}NotFoundException"
+    duplicate_exception = f"{resource}DuplicateResourceException"
     not_found_code = f"{pascal_to_snake(resource).upper()}_NOT_FOUND"
+    duplicate_code = f"{pascal_to_snake(resource).upper()}_DUPLICATE_RESOURCE"
     id_java_type, id_import, id_strategy, id_column = ID_TYPES[id_type]
     id_imports = [id_import] if id_import else []
     id_import_declarations = "\n".join(f"import {item};" for item in id_imports)
@@ -641,28 +1003,195 @@ def generate_sources(
         'UUID.fromString("00000000-0000-0000-0000-000000000001")'
         if id_type == "UUID" else "1L" if id_type == "Long" else "1"
     )
+    relationship_names = {relationship["name"] for relationship in relationships}
+    scalar_fields = [field for field in fields if field["name"] not in relationship_names]
+    request_fields = list(scalar_fields)
+    response_fields = list(scalar_fields)
+    for relationship in relationships:
+        relationship["dto_name"] = (
+            relationship["name"]
+            if relationship["kind"] == "OneToMany"
+            else relationship["name"] + "Id"
+        )
+        relationship["dto_type"] = (
+            f'List<{relationship["target_id_type"]}>'
+            if relationship["kind"] == "OneToMany"
+            else relationship["target_id_type"]
+        )
+        relationship["dto_optional"] = (
+            relationship["optional"]
+            if relationship["kind"] != "OneToMany" else True
+        )
+        dto_field = {
+            "name": relationship["dto_name"],
+            "type": relationship["dto_type"],
+            "optional": relationship["dto_optional"],
+            "imports": (
+                (
+                    {"java.util.UUID"}
+                    if relationship["target_id_type"] == "UUID" else set()
+                )
+                | (
+                    {"java.util.List"}
+                    if relationship["kind"] == "OneToMany" else set()
+                )
+            ),
+            "relationship": relationship,
+        }
+        response_fields.append(dto_field)
+        if relationship["kind"] != "OneToMany":
+            request_fields.append(dto_field)
+    unique_column_names = {field["name"] for field in no_dups_fields}
+    scalar_declarations = "\n".join(
+        (
+            f'    @Column(name = "{pascal_to_snake(field["name"])}", nullable = '
+            f'{str(field["optional"]).lower()}'
+            f'{", unique = true" if field["name"] in unique_column_names else ""})\n'
+            if field["type"] in FIELD_TYPES else ""
+        )
+        + f'    private {field["type"]} {field["name"]};'
+        for field in scalar_fields
+    )
+    relation_declarations = []
+    for relationship in relationships:
+        name = relationship["name"]
+        target = relationship["target"]
+        if relationship["kind"] == "ManyToOne":
+            relation_declarations.append(
+                f'    @ManyToOne(fetch = FetchType.LAZY)\n'
+                f'    @JoinColumn(name = "{pascal_to_snake(name)}_id", '
+                f'nullable = {str(relationship["optional"]).lower()})\n'
+                f'    private {target} {name};'
+            )
+        elif relationship["kind"] == "OneToOne":
+            relation_declarations.append(
+                f'    @OneToOne(fetch = FetchType.LAZY)\n'
+                f'    @JoinColumn(name = "{pascal_to_snake(name)}_id", '
+                f'nullable = {str(relationship["optional"]).lower()}, unique = true)\n'
+                f'    private {target} {name};'
+            )
+        else:
+            if relationship["mapped_by"]:
+                mapping = (
+                    f'@OneToMany(mappedBy = "{relationship["mapped_by"]}", '
+                    "cascade = CascadeType.ALL, orphanRemoval = true)"
+                )
+            else:
+                mapping = (
+                    "@OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)\n"
+                    f'    @JoinColumn(name = "{pascal_to_snake(resource)}_id")'
+                )
+            relation_declarations.append(
+                f"    {mapping}\n"
+                f'    private List<{target}> {name} = new ArrayList<>();'
+            )
     field_declarations = "\n".join(
-        f'    @Column(name = "{pascal_to_snake(field["name"])}", nullable = {str(field["optional"]).lower()})\n'
-        f'    private {field["type"]} {field["name"]};'
-        for field in fields
+        declaration for declaration in [scalar_declarations, *relation_declarations]
+        if declaration
     )
     dto_components = ",\n".join(
-        f'        {field["type"]} {field["name"]}' for field in fields
+        f'        {field["type"]} {field["name"]}' for field in response_fields
     )
     field_imports = sorted({
-        FIELD_TYPES[field["type"]][0]
-        for field in fields
-        if "." in FIELD_TYPES[field["type"]][0]
+        item
+        for field in [*scalar_fields, *response_fields]
+        for item in (
+            {FIELD_TYPES[field["type"]][0]}
+            if field["type"] in FIELD_TYPES
+            and "." in FIELD_TYPES[field["type"]][0]
+            else field["imports"]
+        )
     })
+    repository_unique_methods = []
+    service_create_duplicate_checks = []
+    service_update_duplicate_checks = []
+    service_test_duplicate_cases = []
+    unique_groups = [[field] for field in no_dups_fields]
+    if no_com_dups_fields:
+        unique_groups.append(no_com_dups_fields)
+    for unique_group in unique_groups:
+        field_names = [field["name"] for field in unique_group]
+        property_chain = "And".join(name[0].upper() + name[1:] for name in field_names)
+        parameter_declarations = ", ".join(
+            f'{field["type"]} {field["name"]}' for field in unique_group
+        )
+        request_values_for_group = ", ".join(f"request.{name}()" for name in field_names)
+        not_null_condition = " && ".join(
+            f"request.{name}() != null" for name in field_names
+        )
+        label = ", ".join(field_names)
+        repository_unique_methods.extend([
+            f"    boolean existsBy{property_chain}({parameter_declarations});",
+            f"    boolean existsBy{property_chain}AndIdNot({parameter_declarations}, {id_java_type} id);",
+        ])
+        service_create_duplicate_checks.append(
+            f"""        if ({not_null_condition}
+                && repository.existsBy{property_chain}({request_values_for_group})) {{
+            throw new {duplicate_exception}("{label}");
+        }}"""
+        )
+        service_update_duplicate_checks.append(
+            f"""        if ({not_null_condition}
+                && repository.existsBy{property_chain}AndIdNot({request_values_for_group}, id)) {{
+            throw new {duplicate_exception}("{label}");
+        }}"""
+        )
+        test_name = re.sub(r"[^A-Za-z0-9]", " ", label).title().replace(" ", "")
+        test_body = f"""    @Test
+    void createRejectsDuplicate{test_name}() {{
+        {resource}Request request = request();
+        when(repository.existsBy{property_chain}({request_values_for_group})).thenReturn(true);
+
+        {duplicate_exception} exception =
+                assertThrows({duplicate_exception}.class, () -> service.create(request));
+
+        assertEquals("{duplicate_code}", exception.getCode());
+        assertEquals(HttpStatus.CONFLICT, exception.getHttpStatus());
+        verify(repository, never()).save(any({resource}.class));
+    }}
+
+    @Test
+    void updateRejectsDuplicate{test_name}OnAnotherEntity() {{
+        {resource}Request request = request();
+        when(repository.findById(ID)).thenReturn(Optional.of(entity()));
+        when(repository.existsBy{property_chain}AndIdNot({request_values_for_group}, ID))
+                .thenReturn(true);
+
+        assertThrows({duplicate_exception}.class, () -> service.update(ID, request));
+
+        verify(repository, never()).save(any({resource}.class));
+    }}"""
+        service_test_duplicate_cases.append(test_body)
+    repository_method_block = "\n".join(repository_unique_methods)
+    service_create_duplicate_block = "\n".join(service_create_duplicate_checks)
+    service_update_duplicate_block = "\n".join(service_update_duplicate_checks)
+    service_test_duplicate_block = "\n\n".join(service_test_duplicate_cases)
+    entity_unique_constraints = []
+    migration_unique_constraints = []
+    if no_com_dups_fields:
+        java_columns = ", ".join(
+            f'"{pascal_to_snake(field["name"])}"' for field in no_com_dups_fields
+        )
+        sql_columns = ", ".join(pascal_to_snake(field["name"]) for field in no_com_dups_fields)
+        entity_unique_constraints.append(
+            f"    @UniqueConstraint(columnNames = {{{java_columns}}})"
+        )
+        migration_unique_constraints.append(f"    UNIQUE ({sql_columns})")
+    for field in no_dups_fields:
+        if field["name"] != "id":
+            unique_column_names.add(field["name"])
+            migration_unique_constraints.append(
+                f"    UNIQUE ({pascal_to_snake(field['name'])})"
+            )
     request_imports = sorted({
         "jakarta.validation.constraints.NotBlank" if field["type"] == "String"
         else "jakarta.validation.constraints.NotNull"
-        for field in fields if not field["optional"]
+        for field in request_fields if not field["optional"]
     } | set(field_imports))
     request_constraints = ",\n".join(
         f'        {"@NotBlank " if field["type"] == "String" else "@NotNull " if not field["optional"] else ""}'
         f'{field["type"]} {field["name"]}'
-        for field in fields
+        for field in request_fields
     )
     request_body = (
         "\n".join(f"import {item};" for item in request_imports) + "\n\n"
@@ -674,23 +1203,99 @@ def generate_sources(
         f"        {id_java_type} id,\n{dto_components}\n"
         ") {}"
     )
-    setters = "\n".join(
+    scalar_setters = [
         f"        entity.set{field['name'][0].upper() + field['name'][1:]}(request.{field['name']}());"
-        for field in fields
-    )
+        for field in scalar_fields
+    ]
+    relation_setters = []
+    for relationship in relationships:
+        if relationship["kind"] == "OneToMany":
+            continue
+        setter = relationship["name"][0].upper() + relationship["name"][1:]
+        dto_name = relationship["dto_name"]
+        if relationship["repository_import"]:
+            relation_setters.append(
+                f'        entity.set{setter}('
+                f'request.{dto_name}() == null ? null : '
+                f'{relationship["name"]}Repository.findById(request.{dto_name}())'
+                f'.orElseThrow(() -> new RelatedResourceNotFoundException('
+                f'"{relationship["target"]}", request.{dto_name}())));'
+            )
+        else:
+            relation_setters.append(
+                f'        if (request.{dto_name}() == null) {{\n'
+                f'            entity.set{setter}(null);\n'
+                "        } else {\n"
+                f'            {relationship["target"]} related = '
+                f'new {relationship["target"]}();\n'
+                f'            related.setId(request.{dto_name}());\n'
+                f'            entity.set{setter}(related);\n'
+                "        }"
+            )
+    setters = "\n".join([*scalar_setters, *relation_setters])
+    relation_response_values = []
+    for relationship in relationships:
+        getter = (
+            f'entity.get{relationship["name"][0].upper() + relationship["name"][1:]}()'
+        )
+        if relationship["kind"] == "OneToMany":
+            relation_response_values.append(
+                f'{getter}.stream().map({relationship["target"]}::getId).toList()'
+            )
+        else:
+            relation_response_values.append(
+                f'{getter} == null ? null : {getter}.getId()'
+            )
     response_values = ", ".join(
-        f"entity.get{field['name'][0].upper() + field['name'][1:]}()" for field in fields
+        [
+            *(
+                f"entity.get{field['name'][0].upper() + field['name'][1:]}()"
+                for field in scalar_fields
+            ),
+            *relation_response_values,
+        ]
     )
     field_assertions = "\n".join(
         f"        assertEquals(request.{field['name']}(), result.{field['name']}());"
-        for field in fields
+        for field in request_fields
+    )
+    test_field_imports = sorted(
+        (set(field_imports) | set(id_imports) | {
+            relationship["target_import"] for relationship in relationships
+        }) - {"java.util.List"}
     )
     response_mapping = (
         f"        return new {resource}Response(entity.getId(), {response_values});"
     )
     entity_imports = "\n".join(
-        f"import {item};" for item in sorted(set(field_imports) | set(id_imports))
+        f"import {item};" for item in sorted(
+            set(field_imports)
+            | set(id_imports)
+            | {
+                relationship["target_import"]
+                for relationship in relationships
+            }
+            | ({"java.util.List", "java.util.ArrayList"} if any(
+                relationship["kind"] == "OneToMany" for relationship in relationships
+            ) else set())
+            | ({
+                "jakarta.persistence.ManyToOne",
+                "jakarta.persistence.OneToOne",
+                "jakarta.persistence.OneToMany",
+                "jakarta.persistence.JoinColumn",
+                "jakarta.persistence.FetchType",
+                "jakarta.persistence.CascadeType",
+            } if relationships else set())
+            | ({"jakarta.persistence.UniqueConstraint"} if entity_unique_constraints else set())
+        )
     )
+    table_annotation = f'@Table(name = "{table}")'
+    if entity_unique_constraints:
+        table_annotation = (
+            f'@Table(name = "{table}", uniqueConstraints = {{\n'
+            + ",\n".join(entity_unique_constraints)
+            + "\n})"
+        )
     entity_body = f"""import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -704,7 +1309,7 @@ import lombok.Setter;
 {entity_imports}
 
 @Entity
-@Table(name = "{table}")
+{table_annotation}
 @Getter
 @Setter
 @NoArgsConstructor
@@ -717,12 +1322,45 @@ public class {resource} {{
 
 {field_declarations}
 }}"""
+    repository_imports = sorted(
+        set(field_imports) | set(id_imports)
+    )
     repository_body = f"""import {package}.domain.{resource};
 import org.springframework.data.jpa.repository.JpaRepository;
-{chr(10).join(f"import {item};" for item in id_imports)}
+{chr(10).join(f"import {item};" for item in repository_imports)}
 
 public interface {resource}Repository extends JpaRepository<{resource}, {id_java_type}> {{
+{repository_method_block}
 }}"""
+    owning_relationships = [
+        relationship for relationship in relationships
+        if relationship["kind"] != "OneToMany"
+    ]
+    repository_relationships = [
+        relationship for relationship in owning_relationships
+        if relationship["repository_import"]
+    ]
+    relation_repository_fields = "\n".join(
+        f'    private final {relationship["target"]}Repository '
+        f'{relationship["name"]}Repository;'
+        for relationship in repository_relationships
+    )
+    relation_constructor_parameters = "".join(
+        f', {relationship["target"]}Repository {relationship["name"]}Repository'
+        for relationship in repository_relationships
+    )
+    relation_constructor_assignments = "\n".join(
+        f'        this.{relationship["name"]}Repository = {relationship["name"]}Repository;'
+        for relationship in repository_relationships
+    )
+    relation_service_imports = "\n".join(
+        f'import {relationship["repository_import"]};'
+        for relationship in repository_relationships
+    )
+    target_domain_imports = "\n".join(
+        f'import {relationship["target_import"]};'
+        for relationship in relationships
+    )
     service_contract = f"""import {package}.dto.{resource}Request;
 import {package}.dto.{resource}Response;
 import java.util.List;
@@ -740,6 +1378,10 @@ import {package}.dto.{resource}Request;
 import {package}.dto.{resource}Response;
 import {package}.repository.{resource}Repository;
 import {package}.exception.{not_found_exception};
+{f"import {package}.exception.RelatedResourceNotFoundException;" if owning_relationships else ""}
+{f"import {package}.exception.{duplicate_exception};" if duplicates_enabled else ""}
+{target_domain_imports}
+{relation_service_imports}
 import org.springframework.stereotype.Service;
 import java.util.List;
 {chr(10).join(f"import {item};" for item in id_imports)}
@@ -748,9 +1390,11 @@ import java.util.List;
 public class {resource}ServiceImpl implements {resource}Service {{
 
     private final {resource}Repository repository;
+{relation_repository_fields}
 
-    public {resource}ServiceImpl({resource}Repository repository) {{
+    public {resource}ServiceImpl({resource}Repository repository{relation_constructor_parameters}) {{
         this.repository = repository;
+{relation_constructor_assignments}
     }}
 
     @Override
@@ -765,6 +1409,7 @@ public class {resource}ServiceImpl implements {resource}Service {{
 
     @Override
     public {resource}Response create({resource}Request request) {{
+{service_create_duplicate_block}
         {resource} entity = new {resource}();
         applyRequest(entity, request);
         return toResponse(repository.save(entity));
@@ -773,6 +1418,7 @@ public class {resource}ServiceImpl implements {resource}Service {{
     @Override
     public {resource}Response update({id_java_type} id, {resource}Request request) {{
         {resource} entity = findEntity(id);
+{service_update_duplicate_block}
         applyRequest(entity, request);
         return toResponse(repository.save(entity));
     }}
@@ -858,13 +1504,78 @@ public class {resource}Controller {{
     }}
 }}"""
 
-    request_values = ", ".join(field_sample(field) for field in fields)
+    request_values = ", ".join(field_sample(field) for field in request_fields)
+    response_test_values = ", ".join(
+        field_sample(field) for field in response_fields
+    )
+    test_target_factories = "\n\n".join(
+        f"""    private {relationship["target"]} {relationship["name"]}Target() {{
+        {relationship["target"]} target = new {relationship["target"]}();
+        target.setId({field_sample({"type": relationship["target_id_type"], "name": "id"})});
+        return target;
+    }}"""
+        for relationship in relationships
+        if relationship["kind"] != "OneToMany"
+    )
+    test_target_mocks = "\n".join(
+        f'    @Mock\n    private {relationship["target"]}Repository '
+        f'{relationship["name"]}Repository;'
+        for relationship in repository_relationships
+    )
+    test_target_stubs = "\n".join(
+        f'        when({relationship["name"]}Repository.findById('
+        f'request.{relationship["dto_name"]}())).thenReturn('
+        f'Optional.of({relationship["name"]}Target()));'
+        for relationship in repository_relationships
+    )
+    test_missing_relation_cases = "\n\n".join(
+        f"""    @Test
+    void createRejectsUnknown{relationship["target"]}() {{
+        {resource}Request request = request();
+{chr(10).join(
+    f'        when({other["name"]}Repository.findById(request.{other["dto_name"]}()))'
+    f'.thenReturn(Optional.of({other["name"]}Target()));'
+    for other in repository_relationships[:index]
+)}
+        when({relationship["name"]}Repository.findById(request.{relationship["dto_name"]}()))
+                .thenReturn(Optional.empty());
+
+        RelatedResourceNotFoundException exception = assertThrows(
+                RelatedResourceNotFoundException.class, () -> service.create(request));
+
+        assertEquals(HttpStatus.NOT_FOUND, exception.getHttpStatus());
+        verify(repository, never()).save(any({resource}.class));
+    }}"""
+            for index, relationship in enumerate(repository_relationships)
+    )
+    test_entity_relations = "\n".join(
+        f'        entity.set{relationship["name"][0].upper() + relationship["name"][1:]}'
+        f'({relationship["name"]}Target());'
+        for relationship in owning_relationships
+    )
+    test_entity_scalar_setters = "\n".join(
+        f"        entity.set{field['name'][0].upper() + field['name'][1:]}(request().{field['name']}());"
+        for field in scalar_fields
+    )
+    test_one_to_many_init = "\n".join(
+        f'        entity.set{relationship["name"][0].upper() + relationship["name"][1:]}'
+        '(new ArrayList<>());'
+        for relationship in relationships
+        if relationship["kind"] == "OneToMany"
+    )
+    test_relation_imports = "\n".join(
+        f'import {relationship["repository_import"]};'
+        for relationship in repository_relationships
+    )
     test_package = package
     service_test = f"""import {package}.domain.{resource};
 import {package}.dto.{resource}Request;
 import {package}.dto.{resource}Response;
 import {package}.repository.{resource}Repository;
 import {package}.exception.{not_found_exception};
+{f"import {package}.exception.RelatedResourceNotFoundException;" if owning_relationships else ""}
+{f"import {package}.exception.{duplicate_exception};" if duplicates_enabled else ""}
+{test_relation_imports}
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -873,7 +1584,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import java.util.List;
 import java.util.Optional;
-{chr(10).join(f"import {item};" for item in sorted(set(field_imports) | set(id_imports)))}
+{f"import java.util.ArrayList;" if any(r["kind"] == "OneToMany" for r in relationships) else ""}
+{chr(10).join(f"import {item};" for item in test_field_imports)}
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -885,6 +1597,7 @@ class {resource}ServiceImplTest {{
 
     @Mock
     private {resource}Repository repository;
+{test_target_mocks}
 
     @InjectMocks
     private {resource}ServiceImpl service;
@@ -922,6 +1635,7 @@ class {resource}ServiceImplTest {{
     @Test
     void createSavesRequestFields() {{
         {resource}Request request = request();
+{test_target_stubs}
         when(repository.save(any({resource}.class))).thenAnswer(invocation -> {{
             {resource} saved = invocation.getArgument(0);
             saved.setId(ID);
@@ -935,11 +1649,16 @@ class {resource}ServiceImplTest {{
         verify(repository).save(any({resource}.class));
     }}
 
+{test_missing_relation_cases}
+
+{service_test_duplicate_block}
+
     @Test
     void updateChangesExistingEntity() {{
         when(repository.findById(ID)).thenReturn(Optional.of(entity()));
         when(repository.save(any({resource}.class))).thenAnswer(invocation -> invocation.getArgument(0));
         {resource}Request request = request();
+{test_target_stubs}
 
         {resource}Response result = service.update(ID, request);
 
@@ -964,9 +1683,12 @@ class {resource}ServiceImplTest {{
     private {resource} entity() {{
         {resource} entity = new {resource}();
         entity.setId(ID);
-{setters.replace('request.', 'request().')}
+{test_entity_relations}
+{test_one_to_many_init}
+{test_entity_scalar_setters}
         return entity;
     }}
+{test_target_factories}
 }}"""
     if idempotent:
         controller_test_imports = f"""import {package}.idempotency.IdempotencyService;
@@ -1010,7 +1732,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import java.util.List;
-{chr(10).join(f"import {item};" for item in sorted(set(field_imports) | set(id_imports)))}
+{chr(10).join(f"import {item};" for item in test_field_imports)}
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -1068,7 +1790,7 @@ class {resource}ControllerTest {{
     }}
 
     private {resource}Response response() {{
-        return new {resource}Response(ID, {request_values});
+        return new {resource}Response(ID, {response_test_values});
     }}
 }}"""
 
@@ -1083,6 +1805,28 @@ public class {not_found_exception} extends BusinessException {{
         super({not_found_code}, "{resource} with ID " + id + " not found.", HttpStatus.NOT_FOUND);
     }}
 }}"""
+    duplicate_exception_body = f"""import org.springframework.http.HttpStatus;
+
+public class {duplicate_exception} extends BusinessException {{
+
+    public {duplicate_exception}(String fields) {{
+        super(
+                "{duplicate_code}",
+                "A resource with duplicate value for field(s): " + fields + " already exists.",
+                HttpStatus.CONFLICT);
+    }}
+}}"""
+    related_resource_exception_body = """import org.springframework.http.HttpStatus;
+
+public class RelatedResourceNotFoundException extends BusinessException {
+
+    public RelatedResourceNotFoundException(String resource, Object id) {
+        super(
+                "RELATED_RESOURCE_NOT_FOUND",
+                resource + " with ID " + id + " not found.",
+                HttpStatus.NOT_FOUND);
+    }
+}"""
     business_exception_body = """import org.springframework.http.HttpStatus;
 
 public abstract class BusinessException extends RuntimeException {
@@ -1207,11 +1951,22 @@ public class GlobalExceptionHandler {{
     }}
 }}"""
 
-    migration_columns = ",\n".join(
+    migration_definitions = [f"    id {id_column}"]
+    migration_definitions.extend(
         f'    {pascal_to_snake(field["name"])} {FIELD_TYPES[field["type"]][1]}'
         f'{" NOT NULL" if not field["optional"] else ""}'
         for field in fields
+        if field["type"] in FIELD_TYPES
     )
+    for relationship in owning_relationships:
+        column = f'{pascal_to_snake(relationship["name"])}_id'
+        migration_definitions.append(
+            f'    {column} {relationship["target_id_sql"]}'
+            f'{" NOT NULL" if not relationship["optional"] else ""}'
+        )
+        if relationship["kind"] == "OneToOne":
+            migration_unique_constraints.append(f"    UNIQUE ({column})")
+    migration_definitions.extend(migration_unique_constraints)
     files = {
         f"src/main/java/{package.replace('.', '/')}/exception/{not_found_exception}.java":
             java_source(f"{package}.exception", not_found_exception_body),
@@ -1248,9 +2003,30 @@ public class GlobalExceptionHandler {{
         f"src/test/java/{package.replace('.', '/')}/controller/{resource}ControllerTest.java":
             java_source(test_package + ".controller", controller_test),
     }
+    if owning_relationships:
+        files[
+            f"src/main/java/{package.replace('.', '/')}/exception/RelatedResourceNotFoundException.java"
+        ] = java_source(
+            f"{package}.exception", related_resource_exception_body
+        )
+    if duplicates_enabled:
+        files[
+            f"src/main/java/{package.replace('.', '/')}/exception/{duplicate_exception}.java"
+        ] = java_source(f"{package}.exception", duplicate_exception_body)
     if domain is not None:
         collection = build_postman_collection(
-            domain, resource, route, fields, id_type, base_url, idempotent
+            domain, resource, route, request_fields, id_type, base_url, idempotent,
+            no_dups_fields, no_com_dups_fields,
+            response_fields=[
+                *fields,
+                *[
+                    {
+                        "name": relationship["dto_name"],
+                        "type": relationship["dto_type"],
+                    }
+                    for relationship in relationships
+                ],
+            ],
         )
         files[
             f"postman/{domain}/{route}/{resource}.postman_collection.json"
@@ -1259,10 +2035,10 @@ public class GlobalExceptionHandler {{
         idempotency_files = generate_idempotency_files(package)
         files.update(idempotency_files)
     if migration_version is not None:
+        migration_body = ",\n".join(migration_definitions)
         migration = (
             f"CREATE TABLE {table} (\n"
-            f"    id {id_column},\n"
-            f"{migration_columns}\n"
+            f"{migration_body}\n"
             ");\n"
         )
         files[
@@ -1273,6 +2049,100 @@ public class GlobalExceptionHandler {{
             f"src/main/resources/db/migration/V{idempotency_migration_version}__create_idempotency_keys_table.sql"
         ] = idempotency_migration()
     return files
+
+
+def migration_guidance(resource, fields, id_type):
+    complex_fields = [field for field in fields if field["type"] not in FIELD_TYPES]
+    if not complex_fields:
+        return ""
+    table = pluralize(pascal_to_snake(resource))
+    id_sql_type = ID_TYPES[id_type][3].split()[0]
+    lines = [
+        "Manual Flyway SQL guidance (preview only; not written to disk):",
+        "When --db is used, its generated migration includes scalar fields only. "
+        "Review and adapt these PostgreSQL examples; custom Java/JPA persistence "
+        "mappings must also be configured.",
+    ]
+    for field in complex_fields:
+        column = pascal_to_snake(field["name"])
+        if field["type"].startswith("List<"):
+            element_type = field["type"][5:-1]
+            value_type = FIELD_TYPES.get(element_type, (None, "JSONB"))[1]
+            if element_type not in FIELD_TYPES:
+                value_type = "JSONB"
+            item_table = f"{table}_{column}_items"
+            lines.extend([
+                "",
+                f"-- {field['type']} {field['name']}: choose one storage approach.",
+                f"-- Option 1: store the whole list as JSONB.",
+                f"ALTER TABLE {table} ADD COLUMN {column} JSONB;",
+                "-- Option 2: normalize the list into a child table.",
+                f"CREATE TABLE {item_table} (",
+                f"    resource_id {id_sql_type} NOT NULL REFERENCES {table}(id) ON DELETE CASCADE,",
+                "    position INTEGER NOT NULL,",
+                f"    item_value {value_type} NOT NULL,",
+                "    PRIMARY KEY (resource_id, position)",
+                ");",
+            ])
+        else:
+            lines.extend([
+                "",
+                f"-- {field['type']} {field['name']}: JSONB is one possible representation.",
+                f"ALTER TABLE {table} ADD COLUMN {column} JSONB;",
+                f"-- If {field['type']} should be flattened, replace this with its explicit columns.",
+            ])
+    return "\n".join(lines)
+
+
+def relationship_sql_guidance(resource, relationships, id_type, migration_generated):
+    if not relationships:
+        return ""
+    parent_table = pluralize(pascal_to_snake(resource))
+    lines = [
+        "Relationship SQL guidance (run only after the referenced tables exist):",
+    ]
+    for relationship in relationships:
+        if relationship["kind"] == "OneToMany":
+            table = relationship["target_table"]
+            column = relationship["mapped_fk_column"]
+            sql_type = ID_TYPES[id_type][3].split()[0]
+            constraint = f"fk_{table}_{column.removesuffix('_id')}"
+            lines.extend([
+                "",
+                f"-- Add the child-side column only if its table does not already have it:",
+                f'ALTER TABLE {table} ADD COLUMN {column} {sql_type}'
+                f'{" NOT NULL" if not relationship["mapped_fk_nullable"] else ""};',
+                f"ALTER TABLE {table} ADD CONSTRAINT {constraint} "
+                f"FOREIGN KEY ({column}) REFERENCES {parent_table}(id);",
+            ])
+            continue
+
+        table = parent_table
+        column = f'{pascal_to_snake(relationship["name"])}_id'
+        constraint = f"fk_{table}_{pascal_to_snake(relationship['name'])}"
+        if not migration_generated:
+            lines.extend([
+                "",
+                f"-- Add the column only if it is not already present:",
+                f'ALTER TABLE {table} ADD COLUMN {column} '
+                f'{relationship["target_id_sql"]}'
+                f'{" NOT NULL" if not relationship["optional"] else ""};',
+            ])
+        lines.extend([
+            "",
+            f"ALTER TABLE {table} ADD CONSTRAINT {constraint} "
+            f"FOREIGN KEY ({column}) REFERENCES {relationship['target_table']}(id);",
+        ])
+        if not relationship["target_exists"]:
+            lines.append(
+                f"-- The {relationship['target_table']} table is inferred; create it "
+                "before running this constraint."
+            )
+            lines.append(
+                f"-- Its ID type is assumed to be {relationship['target_id_sql']} "
+                "because the target class is not present."
+            )
+    return "\n".join(lines)
 
 
 def main():
@@ -1298,7 +2168,35 @@ def main():
     parser.add_argument(
         "--fields",
         default="name:String",
-        help="Comma-separated name:type fields; append ? to make a field optional (default: name:String)",
+        help=(
+            "Comma-separated name:type fields; supports scalar types, List<T>, "
+            "and existing Java types; append ? to make a field optional "
+            "(default: name:String)"
+        ),
+    )
+    parser.add_argument(
+        "--relationships",
+        metavar="RELATIONSHIP,...",
+        help=(
+            "Field mappings: field:ManyToOne:Target, field:OneToOne:Target?, "
+            "or field:OneToMany:Target; angle-bracket syntax is also supported"
+        ),
+    )
+    parser.add_argument(
+        "--relationship-fields",
+        help="Reserved for future use; related fields are currently ignored",
+    )
+    parser.add_argument(
+        "--no-dups",
+        nargs="?",
+        const="id",
+        metavar="FIELD[,FIELD...]",
+        help="Reject duplicates for each listed field independently (bare flag defaults to the already-unique id)",
+    )
+    parser.add_argument(
+        "--no-com-dups",
+        metavar="FIELD[,FIELD...]",
+        help="Reject duplicate combinations of all listed fields together",
     )
     parser.add_argument(
         "--force",
@@ -1346,6 +2244,45 @@ def main():
 
     try:
         fields = parse_fields(args.fields)
+        relationships = parse_relationships(args.relationships)
+        validate_relationship_fields(fields, relationships)
+        relationship_names = {relationship["name"] for relationship in relationships}
+        scalar_fields = [
+            field for field in fields if field["name"] not in relationship_names
+        ]
+        resolve_field_types(scalar_fields, module)
+        resolve_relationships(
+            relationships, args.resource, args.package, module, args.id_type
+        )
+        relationships_by_name = {
+            relationship["name"]: relationship for relationship in relationships
+        }
+        for field in fields:
+            relationship = relationships_by_name.get(field["name"])
+            if relationship:
+                field["imports"] = {relationship["target_import"]}
+                if relationship["kind"] == "OneToMany":
+                    field["imports"].add("java.util.List")
+        relationship_dto_names = {
+            relationship["name"]
+            if relationship["kind"] == "OneToMany"
+            else relationship["name"] + "Id"
+            for relationship in relationships
+        }
+        dto_name_collisions = relationship_dto_names & {
+            field["name"] for field in scalar_fields
+        }
+        if dto_name_collisions:
+            raise ValueError(
+                "Relationship DTO field names collide with --fields names: "
+                + ", ".join(sorted(dto_name_collisions))
+            )
+        no_dups_fields = parse_unique_fields(
+            args.no_dups, scalar_fields, "--no-dups", allow_id=True
+        )
+        no_com_dups_fields = parse_unique_fields(
+            args.no_com_dups, scalar_fields, "--no-com-dups"
+        )
     except ValueError as error:
         parser.error(str(error))
 
@@ -1412,6 +2349,9 @@ def main():
         domain=domain,
         base_url=args.base_url,
         idempotent=args.idempotent,
+        no_dups_fields=no_dups_fields,
+        no_com_dups_fields=no_com_dups_fields,
+        relationships=relationships,
     )
     package_path = args.package.replace(".", "/")
     shared_support_files = {
@@ -1423,6 +2363,10 @@ def main():
         f"src/main/java/{package_path}/response/PaginationMeta.java",
         f"src/main/java/{package_path}/response/Meta.java",
     }
+    if any(relationship["kind"] != "OneToMany" for relationship in relationships):
+        shared_support_files.add(
+            f"src/main/java/{package_path}/exception/RelatedResourceNotFoundException.java"
+        )
     if args.idempotent:
         shared_support_files.update({
             f"src/main/java/{package_path}/idempotency/IdempotencyRecord.java",
@@ -1452,6 +2396,14 @@ def main():
     print(f"Generated {len(destinations)} files for {args.resource} in {args.module}.")
     for path in destinations:
         print(f"  {path.relative_to(root)}")
+    guidance = migration_guidance(args.resource, scalar_fields, args.id_type)
+    if guidance:
+        print(f"\n{guidance}")
+    relationship_guidance_text = relationship_sql_guidance(
+        args.resource, relationships, args.id_type, args.db
+    )
+    if relationship_guidance_text:
+        print(f"\n{relationship_guidance_text}")
 
 
 if __name__ == "__main__":
